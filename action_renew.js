@@ -385,27 +385,37 @@ async function attemptTurnstileCdp(page) {
                     await page.waitForTimeout(1000);
                 }
 
-                if (cdpClickResult) {
-                    console.log('   >> 登录 CDP 点击生效。正在等待最多 10秒 Cloudflare 成功标志...');
-                    for (let waitSec = 0; waitSec < 10; waitSec++) {
-                        const frames = page.frames();
-                        let isSuccess = false;
-                        for (const f of frames) {
-                            if (f.url().includes('cloudflare')) {
-                                try {
-                                    if (await f.getByText('Success!', { exact: false }).isVisible({ timeout: 500 })) {
-                                        isSuccess = true;
-                                        break;
-                                    }
-                                } catch (e) { }
-                            }
+                // 等 Turnstile 真正通过 (隐藏域拿到 token 或出现成功标志), 没过就重点, 最多 3 轮
+                const turnstilePassed = async () => {
+                    try {
+                        const hasToken = await page.evaluate(() => {
+                            const el = document.querySelector('input[name="cf-turnstile-response"]');
+                            return !!(el && el.value && el.value.length > 10);
+                        });
+                        if (hasToken) return true;
+                    } catch (e) { }
+                    for (const f of page.frames()) {
+                        if (f.url().includes('cloudflare')) {
+                            try {
+                                if (await f.getByText(/Success!|成功/, { exact: false }).isVisible({ timeout: 400 })) return true;
+                            } catch (e) { }
                         }
-                        if (isSuccess) {
-                            console.log('   >> 登录前 Turnstile 验证成功。');
-                            break;
-                        }
-                        await page.waitForTimeout(1000);
                     }
+                    return false;
+                };
+                if (cdpClickResult) {
+                    let passed = false;
+                    for (let round = 1; round <= 3 && !passed; round++) {
+                        for (let waitSec = 0; waitSec < 12; waitSec++) {
+                            if (await turnstilePassed()) { passed = true; break; }
+                            await page.waitForTimeout(1000);
+                        }
+                        if (!passed && round < 3) {
+                            console.log(`   >> Turnstile 第 ${round} 轮未确认通过, 重新点击...`);
+                            await attemptTurnstileCdp(page);
+                        }
+                    }
+                    console.log(passed ? '   >> 登录前 Turnstile 验证成功。' : '   >> ⚠️ Turnstile 未确认通过, 仍尝试登录。');
                 } else {
                     console.log('   >> 登录前未检测到或未点击 Turnstile，继续操作...');
                 }

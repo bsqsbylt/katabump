@@ -340,6 +340,7 @@ async function attemptTurnstileCdp(page) {
     await page.addInitScript(INJECTED_SCRIPT);
     console.log('注入脚本已添加。');
 
+    let failureCount = 0;
     for (let i = 0; i < users.length; i++) {
         const user = users[i];
         console.log(`\n=== 正在处理用户 ${i + 1}/${users.length} ===`); // 隐去具体邮箱 logging
@@ -430,13 +431,24 @@ async function attemptTurnstileCdp(page) {
                 console.log('登录错误:', e.message);
             }
 
-            console.log('正在寻找 "See" 链接...');
+            // 登录结果检查: 仍停在登录页说明登录失败 (如用户名非邮箱被校验拦截), 直接报错避免假绿
+            try { await page.waitForURL(u => !u.href.includes('/auth/login'), { timeout: 15000 }); } catch (e) { }
+            if (page.url().includes('/auth/login')) {
+                console.error('   >> ❌ 登录失败: 仍停留在登录页, 请检查 USERS_JSON 中 username 是否为登录邮箱、密码是否正确。');
+                failureCount++;
+                continue;
+            }
+
+            console.log('正在寻找服务器详情入口链接 (See/查看)...');
             try {
-                await page.getByRole('link', { name: 'See' }).first().waitFor({ timeout: 15000 });
+                // 按 href 定位, 不受界面语言 (See/查看) 影响
+                const seeLink = page.locator('a[href*="/servers/edit?id="]').first();
+                await seeLink.waitFor({ timeout: 15000 });
                 await page.waitForTimeout(1000);
-                await page.getByRole('link', { name: 'See' }).first().click();
+                await seeLink.click();
             } catch (e) {
-                console.log('未找到 "See" 按钮。');
+                console.error(`未找到服务器详情入口链接。当前 URL: ${page.url()}`);
+                failureCount++;
                 continue;
             }
 
@@ -450,7 +462,7 @@ async function attemptTurnstileCdp(page) {
                 // 我们直接开始寻找 Renew 按钮
                 console.log(`\n[尝试 ${attempt}/20] 正在寻找 Renew 按钮...`);
 
-                const renewBtn = page.getByRole('button', { name: 'Renew', exact: true }).first();
+                const renewBtn = page.getByRole('button', { name: /^(Renew|续期)$/ }).first();
                 try {
                     // 稍微等待一下，防止页面刚刷新还没渲染出来
                     await renewBtn.waitFor({ state: 'visible', timeout: 5000 });
@@ -467,7 +479,7 @@ async function attemptTurnstileCdp(page) {
                     }
 
                     // 准备点击模态框中的确认 Renew 按钮
-                    const confirmBtn = modal.getByRole('button', { name: 'Renew' });
+                    const confirmBtn = modal.getByRole('button', { name: /^(Renew|续期)$/ });
                     try {
                         await confirmBtn.waitFor({ state: 'visible', timeout: 3000 });
                     } catch (e) { }
@@ -481,7 +493,7 @@ async function attemptTurnstileCdp(page) {
                             while (Date.now() - startVerifyTime < 5000) {
                                 // 检查 URL 或页面中的未到期提示 (如: You can't renew your server yet...)
                                 const currentUrl = page.url();
-                                const notTimeLoc = page.getByText("You can't renew your server yet");
+                                const notTimeLoc = page.getByText(/can't renew your server yet|还不能续期|尚未到续期|未到续期时间/);
                                 const isNotTime = currentUrl.includes('renew-error') || await notTimeLoc.isVisible().catch(() => false);
 
                                 if (isNotTime) {
@@ -521,14 +533,14 @@ async function attemptTurnstileCdp(page) {
 
                                     renewSuccess = true; // 标记完成，跳出重试
                                     try {
-                                        const closeBtn = modal.getByRole('button', { name: 'Close' });
+                                        const closeBtn = modal.getByRole('button', { name: /^(Close|关闭)$/ });
                                         if (await closeBtn.isVisible()) await closeBtn.click();
                                     } catch (e) { }
                                     break;
                                 }
 
                                 // 检查是否有验证码错误提示
-                                if (await page.getByText('Please complete the captcha to continue').isVisible().catch(() => false)) {
+                                if (await page.getByText(/complete the captcha|完成人机验证|请完成验证/).isVisible().catch(() => false)) {
                                     console.log('   >> ⚠️ 检测到错误: "Please complete the captcha". 需要进行 Turnstile 验证.');
                                     hasCaptchaError = true;
                                     break;
@@ -588,7 +600,8 @@ async function attemptTurnstileCdp(page) {
                     }
 
                 } else {
-                    console.log('未找到 Renew 按钮 (服务器可能已续期或页面加载错误)。');
+                    console.error('未找到 Renew/续期按钮 (页面结构可能已变化)。');
+                    failureCount++;
                     break;
                 }
             }
@@ -614,7 +627,7 @@ async function attemptTurnstileCdp(page) {
         console.log(`用户处理完成\n`);
     }
 
-    console.log('完成。');
+    console.log(failureCount > 0 ? `完成, 但有 ${failureCount} 项失败。` : '完成。');
     await browser.close();
-    process.exit(0);
+    process.exit(failureCount > 0 ? 1 : 0);
 })();

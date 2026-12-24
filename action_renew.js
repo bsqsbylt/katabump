@@ -434,7 +434,21 @@ async function attemptTurnstileCdp(page) {
             // 登录结果检查: 仍停在登录页说明登录失败 (如用户名非邮箱被校验拦截), 直接报错避免假绿
             try { await page.waitForURL(u => !u.href.includes('/auth/login'), { timeout: 15000 }); } catch (e) { }
             if (page.url().includes('/auth/login')) {
-                console.error('   >> ❌ 登录失败: 仍停留在登录页, 请检查 USERS_JSON 中 username 是否为登录邮箱、密码是否正确。');
+                // 只记录已知提示是否存在, 不输出页面原文 (公开仓日志)
+                const hints = [];
+                const checks = [
+                    ['邮箱格式校验', /Please enter your email|请输入.*邮箱/],
+                    ['账号或密码错误', /Incorrect password or no account|密码错误|账号.*不存在/],
+                    ['验证码未完成', /complete the captcha|请完成验证|人机验证/],
+                    ['登录按钮仍可见', null],
+                ];
+                for (const [label, re] of checks) {
+                    try {
+                        const loc = re ? page.getByText(re).first() : page.getByRole('button', { name: /^Login$/ }).first();
+                        if (await loc.isVisible({ timeout: 800 })) hints.push(label);
+                    } catch (e) { }
+                }
+                console.error(`   >> ❌ 登录失败: 仍停留在登录页。页面提示: ${hints.length ? hints.join('、') : '无已知提示'}。请检查 USERS_JSON 中 username 是否为登录邮箱、密码是否正确。`);
                 failureCount++;
                 continue;
             }
